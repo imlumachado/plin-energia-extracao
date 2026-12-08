@@ -414,6 +414,17 @@ if df.empty:
     )
     st.stop()
 
+# Mantém também as competências ainda sem fechamento das UCs que já
+# receberam energia compensada em alguma fatura do histórico.
+ucs_com_credito = df.loc[
+    df["kwh_compensado"].notna() & df["kwh_compensado"].ne(0), "uc"
+].unique()
+df = df[df["uc"].isin(ucs_com_credito)].copy()
+
+if df.empty:
+    st.warning("Nenhuma UC possui energia compensada registrada no histórico.")
+    st.stop()
+
 competencias = sorted(
     df["competencia"].dropna().unique()
 )
@@ -426,31 +437,30 @@ with st.sidebar:
 
     st.markdown("#### Unidades Consumidoras")
 
-    if "ucs_sel" not in st.session_state:
-        st.session_state.ucs_sel = set(ucs_ordenadas)
+    for uc in ucs_ordenadas:
+        if f"uc_{uc}" not in st.session_state:
+            st.session_state[f"uc_{uc}"] = True
 
     col1, col2 = st.columns(2)
     with col1:
         if st.button("Todas", use_container_width=True):
-            st.session_state.ucs_sel = set(ucs_ordenadas)
-            st.rerun()
+            for uc in ucs_ordenadas:
+                st.session_state[f"uc_{uc}"] = True
     with col2:
         if st.button("Nenhuma", use_container_width=True):
-            st.session_state.ucs_sel = set()
-            st.rerun()
+            for uc in ucs_ordenadas:
+                st.session_state[f"uc_{uc}"] = False
+
+    ucs_selecionadas = [
+        uc for uc in ucs_ordenadas if st.session_state[f"uc_{uc}"]
+    ]
 
     with st.expander(
-        f"{len(st.session_state.ucs_sel)}/{len(ucs_ordenadas)} selecionadas",
+        f"{len(ucs_selecionadas)}/{len(ucs_ordenadas)} selecionadas",
         expanded=False,
     ):
         for uc in ucs_ordenadas:
-            marcado = uc in st.session_state.ucs_sel
-            if st.checkbox(uc, value=marcado, key=f"uc_{uc}"):
-                st.session_state.ucs_sel.add(uc)
-            else:
-                st.session_state.ucs_sel.discard(uc)
-
-    ucs_selecionadas = sorted(st.session_state.ucs_sel) or ucs_ordenadas
+            st.checkbox(uc, key=f"uc_{uc}")
 
     st.markdown("#### Período")
 
@@ -528,10 +538,7 @@ com_boleto = dados[dados["tem_boleto_plin"]]
 # energy_reads sem boleto PLIN (competência ainda não fechada pela
 # concessionária) continuam no dashboard: o mês não pode sumir do período
 # selecionado só porque a fatura ainda não fechou.
-ucs_pendentes = (
-    dados.groupby("competencia")["tem_boleto_plin"]
-    .apply(lambda coluna: int((~coluna).sum()))
-)
+ucs_pendentes = dados.loc[~dados["tem_boleto_plin"], "uc"].nunique()
 
 kpi_fatura_plin = com_boleto["bill_cost"].sum()
 kpi_fatura_copel = com_boleto["dealership_bill_cost"].sum()
@@ -602,11 +609,10 @@ kpis = [
     ),
     (
         "UCs aguardando fechamento",
-        f"{int(ucs_pendentes.reindex(dados['competencia'].unique()).sum())}",
+        f"{ucs_pendentes}",
         (
-            "UCs com competência selecionada que ainda não têm "
-            "fatura da concessionária. Os valores entram assim que "
-            "a COPEL fechar o mês."
+            "UCs distintas com pelo menos uma competência selecionada "
+            "sem boleto PLIN."
         ),
     ),
 ]
@@ -807,6 +813,7 @@ with tab_consumo:
     # competência pendente continue no gráfico
     serie_consumo = (
         dados
+        .assign(kwh_compensado=dados["kwh_compensado"].abs())
         .groupby("competencia")[["kwh_consumed", "kwh_compensado"]]
         .sum()
         .reset_index()
